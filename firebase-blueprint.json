@@ -1,0 +1,66 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Google user account record keyed by normalized email doc ID for CapLensa Super User management (add, edit, delete, block, and edit-time/location permission).",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase Google account email address (immutable after create)."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name editable by the Super User."
+        },
+        "blocked": {
+          "type": "boolean",
+          "description": "Whether the user account is blocked by the Super User. Blocked users see 'Aplikasi Rusak' and the app closes."
+        },
+        "allowEditTimeAndLocation": {
+          "type": "boolean",
+          "description": "Whether the Super User has granted this user permission to edit manual time and location stamps."
+        },
+        "authUid": {
+          "type": "string",
+          "description": "Optional Firebase Auth UID recorded once the user signs in with Google."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional admin note editable only by the Super User."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Record creation server timestamp (FieldValue.serverTimestamp()). Immutable after create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification server timestamp (FieldValue.serverTimestamp())."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional most recent login server timestamp (FieldValue.serverTimestamp()), populated when the user signs in."
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "blocked",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userKey}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "User directory keyed by deterministic normalized email ID. Super User (saputragadel@gmail.com) can add, list, edit, toggle edit-time/location access, block, and delete non-super-user accounts; users can read/register their own record."
+    }
+  }
+}

@@ -1,0 +1,48 @@
+<resources>
+    <string name="app_name">CapLensa</string>
+
+    <!-- Permissions -->
+    <string name="permission_camera_title">Izinkan Akses Kamera</string>
+    <string name="permission_camera_desc">CapLensa membutuhkan izin kamera untuk mengambil foto dan merekam video secara langsung dan cepat.</string>
+    <string name="permission_camera_grant">Aktifkan Kamera</string>
+    <string name="permission_location_hint">Aktifkan lokasi untuk mengisi alamat GPS otomatis pada stempel.</string>
+
+    <!-- Modes & Controls -->
+    <string name="mode_photo">FOTO</string>
+    <string name="mode_video">VIDEO</string>
+    <string name="action_shutter_photo">Ambil foto</string>
+    <string name="action_shutter_video_start">Mulai rekam video</string>
+    <string name="action_shutter_video_stop">Hentikan rekaman video</string>
+    <string name="action_switch_camera">Ganti kamera</string>
+    <string name="action_open_gallery">Buka galeri foto terbaru</string>
+    <string name="action_flash">Pengaturan flash</string>
+    <string name="action_night_mode">Mode malam</string>
+    <string name="action_timer">Timer otomatis</string>
+    <string name="action_settings">Pengaturan kamera dan resolusi</string>
+    <string name="action_stamp">Stempel</string>
+    <string name="action_filter">Filter</string>
+    <string name="action_logo">Logo</string>
+    <string name="action_grid">Garis bantu</string>
+    <string name="action_close">Tutup</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_save_apply">Terapkan</string>
+    <string name="action_cancel">Batal</string>
+
+    <!-- Status Messages -->
+    <string name="status_photo_saved">Foto tersimpan ke Galeri</string>
+    <string name="status_video_saved">Video tersimpan ke Galeri</string>
+    <string name="status_saving">Menyimpan…</string>
+    <string name="status_night_active">Mode Malam Aktif</string>
+    <string name="status_gps_updated">Lokasi GPS diperbarui</string>
+    <string name="status_gps_unavailable">GPS tidak tersedia, gunakan lokasi manual</string>
+    <string name="status_recording_error">Gagal merekam video</string>
+    <string name="status_capture_error">Gagal mengambil gambar</string>
+    <string name="status_logo_updated">Logo watermark diperbarui</string>
+
+    <!-- Sheets -->
+    <string name="sheet_stamp_title">Studio Stempel &amp; Watermark</string>
+    <string name="sheet_filter_title">Filter Warna Kustom</string>
+    <string name="sheet_logo_title">Logo Watermark Khusus</string>
+    <string name="sheet_settings_title">Resolusi &amp; Pengaturan Kamera</string>
+    <string name="sheet_gallery_title">Galeri CapLensa</string>
+</resources>

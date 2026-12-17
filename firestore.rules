@@ -1,0 +1,123 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function emailDocId(email) {
+      return email.lower().replace('[^a-z0-9_-]', '_');
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 3 &&
+        request.auth.token.email.size() <= 128;
+    }
+
+    function isEmailOwner(userKey) {
+      return hasVerifiedEmail() && userKey == emailDocId(request.auth.token.email);
+    }
+
+    function isSuperUser() {
+      return hasVerifiedEmail() &&
+        request.auth.token.email.lower() == 'saputragadel@gmail.com';
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['email', 'displayName', 'blocked', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'blocked', 'allowEditTimeAndLocation', 'authUid', 'note', 'createdAt', 'updatedAt', 'lastLoginAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 128 &&
+        data.email == data.email.lower() &&
+        data.displayName is string && data.displayName.size() <= 100 &&
+        data.blocked is bool &&
+        (!('allowEditTimeAndLocation' in data) || data.allowEditTimeAndLocation is bool) &&
+        (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time &&
+        (!('lastLoginAt' in data) || (data.lastLoginAt is timestamp && data.lastLoginAt <= request.time));
+    }
+
+    match /users/{userKey} {
+      // PII isolation: users can only read their own email-keyed doc; Super User can read any doc
+      allow get: if isSignedIn() && isValidId(userKey) && (isSuperUser() || isEmailOwner(userKey));
+
+      // Super User can list all accounts; regular users can only list their own email-scoped record
+      allow list: if isSignedIn() && (
+        isSuperUser() ||
+        (hasVerifiedEmail() && resource.data.email == request.auth.token.email.lower())
+      );
+
+      // Super User can pre-add non-super-user accounts with edit-time/location permission;
+      // Users can self-register on first Google Sign-In (never self-blocked, never self-granted edit permission)
+      allow create: if isSignedIn() &&
+        isValidId(userKey) &&
+        isValidUserAccount(incoming()) &&
+        userKey == emailDocId(incoming().email) &&
+        (
+          (
+            isSuperUser() &&
+            incoming().email != 'saputragadel@gmail.com'
+          ) ||
+          (
+            isEmailOwner(userKey) &&
+            incoming().email == request.auth.token.email.lower() &&
+            incoming().authUid == request.auth.uid &&
+            incoming().blocked == false &&
+            (!('allowEditTimeAndLocation' in incoming()) || incoming().allowEditTimeAndLocation == false) &&
+            (!('note' in incoming()) || incoming().note == '')
+          )
+        );
+
+      // Action-based update with mandatory validation blueprint at the top
+      allow update: if isSignedIn() &&
+        isValidId(userKey) &&
+        isValidUserAccount(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          // Action 1: Super User edits displayName / note / allowEditTimeAndLocation or blocks/unblocks non-super-user accounts
+          (
+            isSuperUser() &&
+            existing().email != 'saputragadel@gmail.com' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'blocked', 'allowEditTimeAndLocation', 'note', 'updatedAt'])
+          ) ||
+          // Action 2: Authenticated user records login heartbeat & authUid (cannot modify blocked/allowEditTimeAndLocation/displayName/note)
+          (
+            isEmailOwner(userKey) &&
+            incoming().blocked == existing().blocked &&
+            incoming().authUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'lastLoginAt', 'updatedAt'])
+          )
+        );
+
+      // Only Super User can delete non-super-user accounts (prevents blocked users from deleting & recreating)
+      allow delete: if isSignedIn() &&
+        isValidId(userKey) &&
+        isSuperUser() &&
+        existing().email != 'saputragadel@gmail.com';
+    }
+  }
+}

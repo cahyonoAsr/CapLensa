@@ -1,0 +1,6 @@
+{
+  "name": "CapLensa",
+  "description": "Kamera ringan dan cepat dengan stempel waktu, tanggal, nama, dan lokasi yang dapat diedit langsung, filter warna kustom, watermark logo, mode malam, flash, timer, dan rekam video otomatis tersimpan ke galeri.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

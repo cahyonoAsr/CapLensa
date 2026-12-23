@@ -52,12 +52,17 @@ jobs:
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
-          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;36.0.0" "platforms;android-36" >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "cmdline-tools;latest" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+            LATEST_SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            if [ -x "$LATEST_SDKMANAGER" ]; then
+              SDKMANAGER="$LATEST_SDKMANAGER"
+            fi
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" || true
           fi
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -76,7 +81,15 @@ jobs:
           chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --no-build-cache \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --console=plain 2>&1 | tee gradle-build.log
 
       - name: Verify APK signature
         run: |
@@ -86,6 +99,16 @@ jobs:
           if [ -n "$APKSIGNER" ]; then
             "$APKSIGNER" verify --verbose "$APK_FILE"
           fi
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-logs
+          path: |
+            gradle-build.log
+            build/reports/problems/problems-report.html
+          if-no-files-found: ignore
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -129,12 +152,17 @@ jobs:
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
-          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;36.0.0" "platforms;android-36" >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "cmdline-tools;latest" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+            LATEST_SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            if [ -x "$LATEST_SDKMANAGER" ]; then
+              SDKMANAGER="$LATEST_SDKMANAGER"
+            fi
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" || true
           fi
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -163,7 +191,15 @@ jobs:
       - name: Build Release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-        run: ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease \
+            --no-daemon \
+            --no-configuration-cache \
+            --no-build-cache \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --console=plain 2>&1 | tee gradle-build.log
 
       - name: Cleanup release keystore
         if: always()
@@ -177,6 +213,16 @@ jobs:
           if [ -n "$APKSIGNER" ]; then
             "$APKSIGNER" verify --verbose "$APK_FILE"
           fi
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-release-failure-logs
+          path: |
+            gradle-build.log
+            build/reports/problems/problems-report.html
+          if-no-files-found: ignore
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4

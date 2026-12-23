@@ -1,4 +1,4 @@
-name: Build CapLensa Android APK
+name: Build CapLensa Android APK (R8)
 
 on:
   push:
@@ -10,16 +10,17 @@ on:
       build_type:
         description: "Tipe build APK"
         required: true
-        default: "debug"
+        default: "release-r8"
         type: choice
         options:
+          - release-r8
           - debug
-          - release
+          - both
 
 jobs:
-  build-debug:
-    name: Build Debug APK
-    if: github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug'
+  build-release-r8:
+    name: Build Release APK (R8 Minify & Shrink)
+    if: github.event_name != 'workflow_dispatch' || inputs.build_type == 'release-r8' || inputs.build_type == 'both'
     runs-on: ubuntu-latest
 
     steps:
@@ -62,133 +63,56 @@ jobs:
             fi
             "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" || true
           fi
-          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare environment & debug keystore
-        run: |
-          [ -f .env ] || touch .env
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          else
-            keytool -genkeypair -v -keystore debug.keystore -storepass android \
-              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          keytool -list -keystore debug.keystore -storepass android >/dev/null
-          chmod +x gradlew
-
-      - name: Build Debug APK
-        run: |
-          set -o pipefail
-          ./gradlew :app:assembleDebug \
-            --no-daemon \
-            --no-configuration-cache \
-            --no-build-cache \
-            --max-workers=2 \
-            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
-            --console=plain 2>&1 | tee gradle-build.log
-
-      - name: Verify APK signature
-        run: |
-          APK_FILE=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          ls -lh "$APK_FILE"
-          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK_FILE"
-          fi
-
-      - name: Upload failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-failure-logs
-          path: |
-            gradle-build.log
-            build/reports/problems/problems-report.html
-          if-no-files-found: ignore
-
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CapLensa-v1.5-Android-APK
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-  build-release:
-    name: Build Release APK
-    if: github.event_name == 'workflow_dispatch' && inputs.build_type == 'release'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Setup Android SDK licenses & platforms
-        run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_DIR" ]; then
-            SDK_DIR="$HOME/android-sdk"
-            mkdir -p "$SDK_DIR"
-          fi
-          if [ ! -w "$SDK_DIR" ] && command -v sudo >/dev/null 2>&1; then
-            sudo chown -R "$(whoami):$(id -gn)" "$SDK_DIR" || true
-          fi
-          mkdir -p "$SDK_DIR/licenses"
-          printf "24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
-          printf "84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
-          printf "33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_DIR/licenses/google-gdk-license"
-          printf "601085b94cd77f0b54ff86406957099ebe79c4d6\n" > "$SDK_DIR/licenses/android-googletv-license"
-          printf "859f317696f67ef3d7f30a50a5560e7834b43903\n" > "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
-
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-
-          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "cmdline-tools;latest" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
-            LATEST_SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-            if [ -x "$LATEST_SDKMANAGER" ]; then
-              SDKMANAGER="$LATEST_SDKMANAGER"
-            fi
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" || true
-          fi
-          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Prepare environment & release keystore
+      - name: Prepare environment, google-services & signing keystore
         env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           [ -f .env ] || touch .env
+
+          # Restore google-services.json from secret if provided, otherwise keep repo file
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > app/google-services.json
+          fi
+
+          # Prepare release keystore:
+          # 1) Use RELEASE_KEYSTORE_BASE64 secret if configured
+          # 2) Otherwise clone registered debug keystore into alias 'upload' so Google Sign-In SHA-1 matches!
+          # 3) Fallback to freshly generated upload keystore if neither exists
           if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
             echo "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > my-upload-key.jks
             echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
           else
-            echo "Warning: Secret RELEASE_KEYSTORE_BASE64 belum diset; membuat keystore sementara untuk APK Release."
-            keytool -genkeypair -v -keystore my-upload-key.jks -storepass android \
-              -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=CapLensa Release,O=CapLensa,C=ID"
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
+            elif [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            fi
+
+            if [ -f debug.keystore ]; then
+              rm -f my-upload-key.jks
+              keytool -importkeystore \
+                -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
+                -destkeystore my-upload-key.jks -deststorepass android -destalias upload -destkeypass android -noprompt
+            else
+              keytool -genkeypair -v -keystore my-upload-key.jks -storepass android \
+                -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=CapLensa Release,O=CapLensa,C=ID"
+            fi
             echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
           fi
           chmod +x gradlew
 
-      - name: Build Release APK
+      - name: Build R8 Release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
@@ -199,13 +123,13 @@ jobs:
             --no-build-cache \
             --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
-            --console=plain 2>&1 | tee gradle-build.log
+            --console=plain 2>&1 | tee gradle-r8-build.log
 
-      - name: Cleanup release keystore
+      - name: Cleanup keystores
         if: always()
-        run: rm -f my-upload-key.jks
+        run: rm -f my-upload-key.jks debug.keystore
 
-      - name: Verify Release APK signature
+      - name: Verify R8 Release APK signature
         run: |
           APK_FILE=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           ls -lh "$APK_FILE"
@@ -218,15 +142,104 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-release-failure-logs
+          name: build-r8-failure-logs
           path: |
-            gradle-build.log
+            gradle-r8-build.log
             build/reports/problems/problems-report.html
           if-no-files-found: ignore
 
-      - name: Upload Release APK Artifact
+      - name: Upload R8 Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CapLensa-v1.5-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: CapLensa-v1.5-R8-Release-APK
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+
+  build-debug:
+    name: Build Debug APK
+    if: github.event_name == 'workflow_dispatch' && (inputs.build_type == 'debug' || inputs.build_type == 'both')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK licenses & platforms
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR"
+          fi
+          if [ ! -w "$SDK_DIR" ] && command -v sudo >/dev/null 2>&1; then
+            sudo chown -R "$(whoami):$(id -gn)" "$SDK_DIR" || true
+          fi
+          mkdir -p "$SDK_DIR/licenses"
+          printf "24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_DIR/licenses/google-gdk-license"
+          printf "601085b94cd77f0b54ff86406957099ebe79c4d6\n" > "$SDK_DIR/licenses/android-googletv-license"
+          printf "859f317696f67ef3d7f30a50a5560e7834b43903\n" > "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "cmdline-tools;latest" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+            LATEST_SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            if [ -x "$LATEST_SDKMANAGER" ]; then
+              SDKMANAGER="$LATEST_SDKMANAGER"
+            fi
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" || true
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare environment, google-services & debug keystore
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          [ -f .env ] || touch .env
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > app/google-services.json
+          fi
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          chmod +x gradlew
+
+      - name: Build Debug APK
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --no-build-cache \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --console=plain 2>&1 | tee gradle-debug-build.log
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CapLensa-v1.5-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

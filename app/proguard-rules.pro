@@ -1,21 +1,45 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# CapLensa R8 / ProGuard optimization & keep rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep line numbers for clean crash diagnostics
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Kotlin Metadata & Coroutines
+-keep class kotlin.Metadata { *; }
+-keepclassmembers class kotlinx.coroutines.** {
+    volatile <fields>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Firestore data models & enums persisted in DataStore / Firestore
+-keep @androidx.annotation.Keep class * { *; }
+-keep class com.example.model.UserAccount { *; }
+-keep class com.example.model.UserAccessStatus { *; }
+-keepclassmembers enum com.example.model.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# Keep Firebase Auth & Firestore annotations / reflective classes
+-keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
+-keep class com.google.firebase.firestore.** { *; }
+-keep class com.google.firebase.auth.** { *; }
+
+# Keep AndroidX Credential Manager & Google Identity Services
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+
+# Keep CameraX & CameraX Extensions reflective implementations
+-keep class androidx.camera.** { *; }
+-keep interface androidx.camera.** { *; }
+
+# Keep AndroidX HeifWriter (runtime API 28+ guarded)
+-keep class androidx.heifwriter.** { *; }
+-dontwarn androidx.heifwriter.**
+
+# Suppress benign optional dependency warnings in R8 full mode
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn com.google.j2objc.annotations.**
+-dontwarn sun.misc.Unsafe

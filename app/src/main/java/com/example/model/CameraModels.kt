@@ -87,7 +87,8 @@ data class PhotoEditParams(
 enum class AspectRatioOption(val label: String, val ratioWidth: Int, val ratioHeight: Int) {
     RATIO_4_3("4:3", 3, 4),
     RATIO_16_9("16:9", 9, 16),
-    RATIO_1_1("1:1", 1, 1)
+    RATIO_1_1("1:1", 1, 1),
+    RATIO_FULL("Full", 0, 0)
 }
 
 enum class ColorFilterPreset(val label: String, val shortTag: String) {
@@ -229,6 +230,56 @@ data class CapturedMediaItem(
     val durationMs: Long = 0L
 )
 
+enum class ScreenCoverTheme(
+    val label: String,
+    val badgeTitle: String,
+    val subtitle: String,
+    val accentArgb: Long
+) {
+    FROST_ICE(
+        label = "Es Beku",
+        badgeTitle = "MODE BEKU",
+        subtitle = "Layar Beku • Hemat Baterai",
+        accentArgb = 0xFF9CD8FFL
+    ),
+    DARK_CLOCK(
+        label = "Jam Gelap",
+        badgeTitle = "JAM GELAP",
+        subtitle = "Jam OLED • Hemat Baterai",
+        accentArgb = 0xFFF59E0BL
+    ),
+    AURORA_NEBULA(
+        label = "Aurora Malam",
+        badgeTitle = "AURORA MALAM",
+        subtitle = "Aurora Langit • Hemat Baterai",
+        accentArgb = 0xFF34D399L
+    ),
+    NEON_RAIN(
+        label = "Hujan Neon",
+        badgeTitle = "HUJAN NEON",
+        subtitle = "Kaca Hujan • Hemat Baterai",
+        accentArgb = 0xFF38BDF8L
+    ),
+    GOLDEN_EMBERS(
+        label = "Bara Emas",
+        badgeTitle = "BARA EMAS",
+        subtitle = "Kunang Bara • Hemat Baterai",
+        accentArgb = 0xFFFBBF24L
+    ),
+    SAKURA_BREEZE(
+        label = "Kelopak Sakura",
+        badgeTitle = "ANGIN SAKURA",
+        subtitle = "Senja Sakura • Hemat Baterai",
+        accentArgb = 0xFFF472B6L
+    )
+}
+
+enum class ScreenCoverSpeed(val label: String, val multiplier: Float) {
+    SLOW("Lambat", 0.58f),
+    NORMAL("Normal", 1.0f),
+    FAST("Cepat", 1.65f)
+}
+
 enum class ActiveSheet {
     NONE,
     STAMP_EDITOR,
@@ -254,6 +305,13 @@ data class CameraUiState(
     val videoQuality: VideoQualityOption = VideoQualityOption.FHD,
     val videoCodec: VideoCodecOption = VideoCodecOption.H264,
     val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
+    val fullScreenCamera: Boolean = true,
+    val screenCoverTimeoutSeconds: Int = 30,
+    val screenCoverTheme: ScreenCoverTheme = ScreenCoverTheme.FROST_ICE,
+    val screenCoverSpeed: ScreenCoverSpeed = ScreenCoverSpeed.NORMAL,
+    val screenCoverIntensity: Float = 0.85f,
+    val screenCoverShowClock: Boolean = true,
+    val isScreenCoverVisible: Boolean = false,
     val showGridLines: Boolean = true,
     val keepScreenOn: Boolean = true,
     val zoomRatio: Float = 1.0f,

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -19,6 +20,8 @@ import com.example.model.FlashMode
 import com.example.model.LogoWatermarkConfig
 import com.example.model.PhotoFormatOption
 import com.example.model.PhotoResolution
+import com.example.model.ScreenCoverSpeed
+import com.example.model.ScreenCoverTheme
 import com.example.model.ScreenOrientationMode
 import com.example.model.StampFontStyle
 import com.example.model.StampPosition
@@ -43,6 +46,12 @@ data class PersistedCameraSettings(
     val videoQuality: VideoQualityOption = VideoQualityOption.FHD,
     val videoCodec: VideoCodecOption = VideoCodecOption.H264,
     val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3,
+    val fullScreenCamera: Boolean = true,
+    val screenCoverTimeoutSeconds: Int = 30,
+    val screenCoverTheme: ScreenCoverTheme = ScreenCoverTheme.FROST_ICE,
+    val screenCoverSpeed: ScreenCoverSpeed = ScreenCoverSpeed.NORMAL,
+    val screenCoverIntensity: Float = 0.85f,
+    val screenCoverShowClock: Boolean = true,
     val showGridLines: Boolean = true,
     val audioEnabledForVideo: Boolean = true,
     val keepScreenOn: Boolean = true,
@@ -64,6 +73,12 @@ class CameraPreferencesRepository(private val context: Context) {
         val VIDEO_QUALITY = stringPreferencesKey("video_quality")
         val VIDEO_CODEC = stringPreferencesKey("video_codec")
         val ASPECT_RATIO = stringPreferencesKey("aspect_ratio")
+        val FULL_SCREEN_CAMERA = booleanPreferencesKey("full_screen_camera")
+        val SCREEN_COVER_TIMEOUT_SEC = intPreferencesKey("screen_cover_timeout_sec")
+        val SCREEN_COVER_THEME = stringPreferencesKey("screen_cover_theme")
+        val SCREEN_COVER_SPEED = stringPreferencesKey("screen_cover_speed")
+        val SCREEN_COVER_INTENSITY = floatPreferencesKey("screen_cover_intensity")
+        val SCREEN_COVER_SHOW_CLOCK = booleanPreferencesKey("screen_cover_show_clock")
         val SHOW_GRID = booleanPreferencesKey("show_grid")
         val VIDEO_AUDIO = booleanPreferencesKey("video_audio")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
@@ -135,6 +150,12 @@ class CameraPreferencesRepository(private val context: Context) {
             videoQuality = enumOrDefault(prefs[Keys.VIDEO_QUALITY], VideoQualityOption.FHD),
             videoCodec = enumOrDefault(prefs[Keys.VIDEO_CODEC], VideoCodecOption.H264),
             aspectRatio = enumOrDefault(prefs[Keys.ASPECT_RATIO], AspectRatioOption.RATIO_4_3),
+            fullScreenCamera = prefs[Keys.FULL_SCREEN_CAMERA] ?: true,
+            screenCoverTimeoutSeconds = (prefs[Keys.SCREEN_COVER_TIMEOUT_SEC] ?: 30).coerceIn(0, 300),
+            screenCoverTheme = enumOrDefault(prefs[Keys.SCREEN_COVER_THEME], ScreenCoverTheme.FROST_ICE),
+            screenCoverSpeed = enumOrDefault(prefs[Keys.SCREEN_COVER_SPEED], ScreenCoverSpeed.NORMAL),
+            screenCoverIntensity = (prefs[Keys.SCREEN_COVER_INTENSITY] ?: 0.85f).coerceIn(0.35f, 1.0f),
+            screenCoverShowClock = prefs[Keys.SCREEN_COVER_SHOW_CLOCK] ?: true,
             showGridLines = prefs[Keys.SHOW_GRID] ?: true,
             audioEnabledForVideo = prefs[Keys.VIDEO_AUDIO] ?: true,
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
@@ -197,6 +218,12 @@ class CameraPreferencesRepository(private val context: Context) {
             prefs[Keys.VIDEO_QUALITY] = settings.videoQuality.name
             prefs[Keys.VIDEO_CODEC] = settings.videoCodec.name
             prefs[Keys.ASPECT_RATIO] = settings.aspectRatio.name
+            prefs[Keys.FULL_SCREEN_CAMERA] = settings.fullScreenCamera
+            prefs[Keys.SCREEN_COVER_TIMEOUT_SEC] = settings.screenCoverTimeoutSeconds
+            prefs[Keys.SCREEN_COVER_THEME] = settings.screenCoverTheme.name
+            prefs[Keys.SCREEN_COVER_SPEED] = settings.screenCoverSpeed.name
+            prefs[Keys.SCREEN_COVER_INTENSITY] = settings.screenCoverIntensity
+            prefs[Keys.SCREEN_COVER_SHOW_CLOCK] = settings.screenCoverShowClock
             prefs[Keys.SHOW_GRID] = settings.showGridLines
             prefs[Keys.VIDEO_AUDIO] = settings.audioEnabledForVideo
             prefs[Keys.KEEP_SCREEN_ON] = settings.keepScreenOn

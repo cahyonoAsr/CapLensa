@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.camera.ColorMatrixHelper
 import com.example.camera.MediaEncodingHelper
@@ -120,6 +122,7 @@ fun CameraPreviewContainer(
     onCaptureError: (String) -> Unit,
     onVideoStarted: () -> Unit,
     onVideoFinished: (Uri?, String?) -> Unit,
+    isCameraActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -183,6 +186,30 @@ fun CameraPreviewContainer(
         }
         onDispose {
             previewView.removeOnAttachStateChangeListener(attachListener)
+        }
+    }
+
+    // Battery & stability lifecycle observer: disable torch on background stop & ensure preview surface resumes cleanly
+    DisposableEffect(lifecycleOwner, boundCamera, previewUseCase, previewView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (previewView.isAttachedToWindow) {
+                        previewUseCase?.surfaceProvider = previewView.surfaceProvider
+                    }
+                    if (uiState.flashMode == FlashMode.TORCH) {
+                        runCatching { boundCamera?.cameraControl?.enableTorch(true) }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -262,10 +289,12 @@ fun CameraPreviewContainer(
     val effectiveVideoCodec = if (uiState.captureMode == CaptureMode.VIDEO) uiState.videoCodec else null
 
     // Bind camera cleanly once CameraProvider and persisted settings are ready.
+    // Power down camera hardware (unbindAll) when full-screen Gallery or User Management covers the camera.
     // Never swallow CancellationException (e.g., LeftCompositionCancellationException) into onCaptureError.
     LaunchedEffect(
         cameraProvider,
         lifecycleOwner,
+        isCameraActive,
         uiState.isSettingsLoaded,
         uiState.isFrontCamera,
         uiState.captureMode,
@@ -276,6 +305,18 @@ fun CameraPreviewContainer(
     ) {
         val provider = cameraProvider ?: return@LaunchedEffect
         if (!uiState.isSettingsLoaded) return@LaunchedEffect
+
+        if (!isCameraActive) {
+            runCatching {
+                boundCamera?.cameraControl?.enableTorch(false)
+                provider.unbindAll()
+            }
+            boundCamera = null
+            previewUseCase = null
+            imageCaptureUseCase = null
+            videoCaptureUseCase = null
+            return@LaunchedEffect
+        }
 
         withFrameNanos { }
         if (!isActive) return@LaunchedEffect
@@ -311,7 +352,8 @@ fun CameraPreviewContainer(
             provider.unbindAll()
 
             val aspectStrategy = when (uiState.aspectRatio) {
-                AspectRatioOption.RATIO_16_9 -> AspectRatioStrategy(
+                AspectRatioOption.RATIO_16_9,
+                AspectRatioOption.RATIO_FULL -> AspectRatioStrategy(
                     AspectRatio.RATIO_16_9,
                     AspectRatioStrategy.FALLBACK_RULE_AUTO
                 )

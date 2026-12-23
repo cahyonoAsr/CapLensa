@@ -23,11 +23,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenLockLandscape
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
@@ -68,6 +70,8 @@ import com.example.model.FilterAdjustments
 import com.example.model.LogoWatermarkConfig
 import com.example.model.PhotoFormatOption
 import com.example.model.PhotoResolution
+import com.example.model.ScreenCoverSpeed
+import com.example.model.ScreenCoverTheme
 import com.example.model.ScreenOrientationMode
 import com.example.model.StampPosition
 import com.example.model.VideoCodecOption
@@ -428,6 +432,12 @@ fun CameraSettingsSheet(
     videoQuality: VideoQualityOption,
     videoCodec: VideoCodecOption,
     aspectRatio: AspectRatioOption,
+    fullScreenCamera: Boolean,
+    screenCoverTimeoutSeconds: Int,
+    screenCoverTheme: ScreenCoverTheme,
+    screenCoverSpeed: ScreenCoverSpeed,
+    screenCoverIntensity: Float,
+    screenCoverShowClock: Boolean,
     showGridLines: Boolean,
     keepScreenOn: Boolean,
     audioEnabledForVideo: Boolean,
@@ -438,6 +448,13 @@ fun CameraSettingsSheet(
     onSelectVideoQuality: (VideoQualityOption) -> Unit,
     onSelectVideoCodec: (VideoCodecOption) -> Unit,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
+    onToggleFullScreenCamera: () -> Unit,
+    onSelectScreenCoverTimeout: (Int) -> Unit,
+    onSelectScreenCoverTheme: (ScreenCoverTheme) -> Unit,
+    onSelectScreenCoverSpeed: (ScreenCoverSpeed) -> Unit,
+    onChangeScreenCoverIntensity: (Float) -> Unit,
+    onToggleScreenCoverShowClock: () -> Unit,
+    onPreviewScreenCover: () -> Unit,
     onToggleGrid: () -> Unit,
     onToggleKeepScreenOn: () -> Unit,
     onToggleVideoAudio: () -> Unit,
@@ -583,6 +600,15 @@ fun CameraSettingsSheet(
                     }
                 }
             }
+
+            // Full Screen Camera Viewfinder Toggle
+            SettingToggleRow(
+                title = "Tampilan Kamera Full Layar",
+                subtitle = "Pratinjau kamera memenuhi seluruh layar dengan semua tombol mengambang",
+                checked = fullScreenCamera,
+                onCheckedChange = { onToggleFullScreenCamera() },
+                modifier = Modifier.testTag("toggle_fullscreen_camera")
+            )
 
             // Aspect Ratio
             Text("Rasio Bingkai Foto", style = MaterialTheme.typography.titleMedium, color = OpticalIce)
@@ -830,6 +856,290 @@ fun CameraSettingsSheet(
                 onCheckedChange = { onToggleKeepScreenOn() },
                 modifier = Modifier.testTag("toggle_keep_screen_on")
             )
+
+            // Full-Screen Animated Screen Cover Settings (6 Themes + Configurable Time, Speed, Intensity & Clock)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(GunmetalElevated)
+                    .border(1.dp, SlateOutline, RoundedCornerShape(16.dp))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AcUnit,
+                            contentDescription = null,
+                            tint = Color(screenCoverTheme.accentArgb),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Penutup Layar & Animasi",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = OpticalIce
+                        )
+                    }
+                    Text(
+                        text = formatScreenCoverTimeoutLabel(screenCoverTimeoutSeconds),
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = if (screenCoverTimeoutSeconds > 0) ShutterAmber else OpticalMuted,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(CarbonSurface)
+                            .border(
+                                1.dp,
+                                if (screenCoverTimeoutSeconds > 0) ShutterAmber.copy(alpha = 0.65f) else SlateOutline,
+                                CircleShape
+                            )
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+
+                Text(
+                    text = "Tutup layar penuh secara otomatis dengan animasi setelah kamera tidak disentuh dalam waktu pilihan Anda.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 11.5.sp,
+                    color = OpticalMuted
+                )
+
+                // 6 Animation Themes (2-column grid)
+                Text("Tema Animasi (6 Tema)", style = MaterialTheme.typography.labelLarge, color = OpticalIce)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ScreenCoverTheme.entries.chunked(2).forEach { rowThemes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowThemes.forEach { itemTheme ->
+                                val selected = screenCoverTheme == itemTheme
+                                val dotColor = Color(itemTheme.accentArgb)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .tactileSurfaceClickable(
+                                            shape = RoundedCornerShape(12.dp),
+                                            backgroundColor = if (selected) dotColor.copy(alpha = 0.18f) else CarbonSurface,
+                                            borderColor = if (selected) dotColor else SlateOutline,
+                                            borderWidth = if (selected) 1.5.dp else 1.dp,
+                                            pressScale = 0.90f,
+                                            pressTranslateY = 3.dp,
+                                            restElevation = 3.dp,
+                                            onClick = { onSelectScreenCoverTheme(itemTheme) }
+                                        )
+                                        .padding(horizontal = 10.dp)
+                                        .testTag("screen_cover_theme_${itemTheme.name.lowercase()}")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                    Text(
+                                        text = itemTheme.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) dotColor else OpticalIce,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Auto-Trigger Timeout Presets
+                Text("Waktu Aktif Otomatis", style = MaterialTheme.typography.labelLarge, color = OpticalIce)
+                val timeoutPresets = listOf(0, 10, 30, 60, 120, 300)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    timeoutPresets.forEach { sec ->
+                        val selected = screenCoverTimeoutSeconds == sec
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .tactileSurfaceClickable(
+                                    shape = RoundedCornerShape(12.dp),
+                                    backgroundColor = if (selected) ShutterAmberContainer else CarbonSurface,
+                                    borderColor = if (selected) ShutterAmber else SlateOutline,
+                                    borderWidth = if (selected) 1.5.dp else 1.dp,
+                                    pressScale = 0.88f,
+                                    pressTranslateY = 3.dp,
+                                    restElevation = 3.dp,
+                                    onClick = { onSelectScreenCoverTimeout(sec) }
+                                )
+                                .padding(horizontal = 12.dp)
+                                .testTag("screen_cover_timeout_$sec")
+                        ) {
+                            Text(
+                                text = formatScreenCoverTimeoutLabel(sec),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                color = if (selected) ShutterAmber else OpticalIce
+                            )
+                        }
+                    }
+                }
+
+                // Custom Fine-Tune Time Slider (5 dtk .. 300 dtk)
+                if (screenCoverTimeoutSeconds > 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Atur Waktu Bebas", style = MaterialTheme.typography.labelMedium, color = OpticalMuted)
+                            Text(
+                                text = formatScreenCoverTimeoutLabel(screenCoverTimeoutSeconds),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                color = ShutterAmber
+                            )
+                        }
+                        Slider(
+                            value = screenCoverTimeoutSeconds.toFloat(),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 5f).toInt() * 5).coerceIn(5, 300)
+                                onSelectScreenCoverTimeout(snapped)
+                            },
+                            valueRange = 5f..300f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ShutterAmber,
+                                activeTrackColor = ShutterAmber,
+                                inactiveTrackColor = SlateOutline
+                            ),
+                            modifier = Modifier.testTag("screen_cover_timeout_slider")
+                        )
+                    }
+                }
+
+                // Animation Speed Selector
+                Text("Kecepatan Animasi", style = MaterialTheme.typography.labelLarge, color = OpticalIce)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ScreenCoverSpeed.entries.forEach { spd ->
+                        val selected = screenCoverSpeed == spd
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .tactileSurfaceClickable(
+                                    shape = RoundedCornerShape(12.dp),
+                                    backgroundColor = if (selected) ShutterAmberContainer else CarbonSurface,
+                                    borderColor = if (selected) ShutterAmber else SlateOutline,
+                                    borderWidth = if (selected) 1.5.dp else 1.dp,
+                                    pressScale = 0.88f,
+                                    pressTranslateY = 3.dp,
+                                    restElevation = 3.dp,
+                                    onClick = { onSelectScreenCoverSpeed(spd) }
+                                )
+                                .testTag("screen_cover_speed_${spd.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = spd.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) ShutterAmber else OpticalIce
+                            )
+                        }
+                    }
+                }
+
+                // Effect / Particle Intensity Slider
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Kepadatan Efek & Partikel", style = MaterialTheme.typography.labelMedium, color = OpticalMuted)
+                        Text(
+                            text = "${(screenCoverIntensity * 100).toInt()}%",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = ShutterAmber
+                        )
+                    }
+                    Slider(
+                        value = screenCoverIntensity,
+                        onValueChange = onChangeScreenCoverIntensity,
+                        valueRange = 0.35f..1.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = ShutterAmber,
+                            activeTrackColor = ShutterAmber,
+                            inactiveTrackColor = SlateOutline
+                        ),
+                        modifier = Modifier.testTag("screen_cover_intensity_slider")
+                    )
+                }
+
+                // Show / Hide Clock Info Card Toggle
+                SettingToggleRow(
+                    title = "Tampilkan Jam & Tanggal",
+                    subtitle = "Tampilkan info waktu langsung di layar penutup animasi",
+                    checked = screenCoverShowClock,
+                    onCheckedChange = { onToggleScreenCoverShowClock() },
+                    modifier = Modifier.testTag("toggle_screen_cover_clock")
+                )
+
+                // Instant Preview Button
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .tactileSurfaceClickable(
+                            shape = RoundedCornerShape(14.dp),
+                            backgroundColor = Color(screenCoverTheme.accentArgb).copy(alpha = 0.22f),
+                            borderColor = Color(screenCoverTheme.accentArgb),
+                            borderWidth = 1.2.dp,
+                            pressScale = 0.92f,
+                            pressTranslateY = 3.5.dp,
+                            restElevation = 4.dp,
+                            onClick = onPreviewScreenCover
+                        )
+                        .testTag("preview_screen_cover_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = Color(screenCoverTheme.accentArgb),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Pratinjau Animasi Sekarang",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = OpticalIce
+                    )
+                }
+            }
 
             SettingToggleRow(
                 title = "Garis Bantu Komposisi (3×3)",

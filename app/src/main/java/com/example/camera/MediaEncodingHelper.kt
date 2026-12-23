@@ -36,6 +36,20 @@ data class PhotoSaveResult(
 
 object MediaEncodingHelper {
 
+    fun cleanupStaleTempFiles(context: Context) {
+        runCatching {
+            val cutoffMs = System.currentTimeMillis() - 5 * 60 * 1000L
+            context.cacheDir?.listFiles { file ->
+                file.isFile &&
+                    (file.name.endsWith(".heic", ignoreCase = true) ||
+                        file.name.endsWith(".tmp", ignoreCase = true)) &&
+                    file.lastModified() < cutoffMs
+            }?.forEach { stale ->
+                runCatching { stale.delete() }
+            }
+        }
+    }
+
     fun isHeifEncodingSupported(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
         return runCatching {
@@ -227,63 +241,70 @@ object MediaEncodingHelper {
         format: PhotoFormatOption
     ): PhotoSaveResult = withContext(Dispatchers.Default) {
         val decoded = decodeUriToBitmap(context, sourceUri) ?: return@withContext PhotoSaveResult(null)
-
-        // 1. Rotate & horizontal flip
-        val transformed = if (edits.rotationDegrees % 360 != 0 || edits.flipHorizontal) {
-            val matrix = Matrix().apply {
-                if (edits.rotationDegrees % 360 != 0) {
-                    postRotate((edits.rotationDegrees % 360).toFloat())
+        var current: Bitmap = decoded
+        try {
+            // 1. Rotate & horizontal flip
+            if (edits.rotationDegrees % 360 != 0 || edits.flipHorizontal) {
+                val matrix = Matrix().apply {
+                    if (edits.rotationDegrees % 360 != 0) {
+                        postRotate((edits.rotationDegrees % 360).toFloat())
+                    }
+                    if (edits.flipHorizontal) {
+                        postScale(-1f, 1f)
+                    }
                 }
-                if (edits.flipHorizontal) {
-                    postScale(-1f, 1f)
+                val rotated = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+                if (rotated !== current) {
+                    current.recycle()
+                    current = rotated
                 }
             }
-            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-                .also { if (it !== decoded) decoded.recycle() }
-        } else {
-            decoded
-        }
 
-        // 2. Center crop to selected aspect ratio if requested
-        val cropped = edits.cropRatio.aspectRatio?.let { targetRatio ->
-            cropBitmapCenter(transformed, targetRatio).also {
-                if (it !== transformed) transformed.recycle()
+            // 2. Center crop to selected aspect ratio if requested
+            edits.cropRatio.aspectRatio?.let { targetRatio ->
+                val cropped = cropBitmapCenter(current, targetRatio)
+                if (cropped !== current) {
+                    current.recycle()
+                    current = cropped
+                }
             }
-        } ?: transformed
 
-        // 3. Apply ColorFilterPreset + fine-tuned adjustments
-        val finalBitmap = if (!ColorMatrixHelper.isIdentity(edits.filterPreset, edits.adjustments, false)) {
-            val out = Bitmap.createBitmap(cropped.width, cropped.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(
-                    ColorMatrixHelper.buildColorMatrix(
-                        preset = edits.filterPreset,
-                        adjustments = edits.adjustments,
-                        softwareNightBoost = false
+            // 3. Apply ColorFilterPreset + fine-tuned adjustments
+            if (!ColorMatrixHelper.isIdentity(edits.filterPreset, edits.adjustments, false)) {
+                val out = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    colorFilter = ColorMatrixColorFilter(
+                        ColorMatrixHelper.buildColorMatrix(
+                            preset = edits.filterPreset,
+                            adjustments = edits.adjustments,
+                            softwareNightBoost = false
+                        )
                     )
+                }
+                canvas.drawBitmap(current, 0f, 0f, paint)
+                current.recycle()
+                current = out
+            }
+
+            withContext(Dispatchers.IO) {
+                saveBitmapToGallery(
+                    context = context,
+                    bitmap = current,
+                    format = format,
+                    filePrefix = "CapLensa_Edit"
                 )
             }
-            canvas.drawBitmap(cropped, 0f, 0f, paint)
-            cropped.recycle()
-            out
-        } else {
-            cropped
+        } finally {
+            if (!current.isRecycled) {
+                current.recycle()
+            }
         }
-
-        val result = withContext(Dispatchers.IO) {
-            saveBitmapToGallery(
-                context = context,
-                bitmap = finalBitmap,
-                format = format,
-                filePrefix = "CapLensa_Edit"
-            )
-        }
-        finalBitmap.recycle()
-        result
     }
 
     private fun decodeUriToBitmap(context: Context, uri: Uri): Bitmap? {
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        if (scheme != "content" && scheme != "file") return null
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val source = ImageDecoder.createSource(context.contentResolver, uri)

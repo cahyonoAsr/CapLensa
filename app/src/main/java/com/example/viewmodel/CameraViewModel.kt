@@ -45,6 +45,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -71,11 +73,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var countdownJob: Job? = null
     private var bannerJob: Job? = null
     private var recordingTickerJob: Job? = null
+    private var clockTickerJob: Job? = null
+    private val photoProcessingSemaphore = Semaphore(permits = 2)
 
     init {
         loadPersistedSettings()
-        startClockTicker()
+        setClockActive(true)
         fetchLatestThumbnailFast()
+        viewModelScope.launch(Dispatchers.IO) {
+            MediaEncodingHelper.cleanupStaleTempFiles(appContext)
+        }
     }
 
     fun setAuthenticatedUser(
@@ -133,6 +140,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     videoQuality = saved.videoQuality,
                     videoCodec = saved.videoCodec,
                     aspectRatio = saved.aspectRatio,
+                    fullScreenCamera = saved.fullScreenCamera,
+                    screenCoverTimeoutSeconds = saved.screenCoverTimeoutSeconds,
+                    screenCoverTheme = saved.screenCoverTheme,
+                    screenCoverSpeed = saved.screenCoverSpeed,
+                    screenCoverIntensity = saved.screenCoverIntensity,
+                    screenCoverShowClock = saved.screenCoverShowClock,
                     showGridLines = saved.showGridLines,
                     keepScreenOn = saved.keepScreenOn,
                     audioEnabledForVideo = saved.audioEnabledForVideo,
@@ -147,15 +160,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun startClockTicker() {
-        viewModelScope.launch {
+    /**
+     * Battery-friendly clock ticker: runs only while the camera viewfinder is foreground & active,
+     * eliminating unnecessary background CPU wakeups when paused or browsing Gallery.
+     */
+    fun setClockActive(active: Boolean) {
+        if (!active) {
+            clockTickerJob?.cancel()
+            clockTickerJob = null
+            return
+        }
+        if (clockTickerJob?.isActive == true) return
+        clockTickerJob = viewModelScope.launch {
             while (isActive) {
                 val wm = _uiState.value.watermark
                 val formatted = resolveDisplayDateTime(wm)
                 if (_uiState.value.liveFormattedDateTime != formatted) {
                     _uiState.update { it.copy(liveFormattedDateTime = formatted) }
                 }
-                // Sleep precisely until the next second boundary to halve idle CPU wakeups
                 val effectiveMs = System.currentTimeMillis() + if (wm.useAutoTime) 0L else wm.manualTimeOffsetMs
                 val msToNextSecond = (1000L - (effectiveMs.mod(1000L))).coerceIn(80L, 1000L) + 15L
                 delay(msToNextSecond)
@@ -227,6 +249,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         videoQuality = s.videoQuality,
                         videoCodec = s.videoCodec,
                         aspectRatio = s.aspectRatio,
+                        fullScreenCamera = s.fullScreenCamera,
+                        screenCoverTimeoutSeconds = s.screenCoverTimeoutSeconds,
+                        screenCoverTheme = s.screenCoverTheme,
+                        screenCoverSpeed = s.screenCoverSpeed,
+                        screenCoverIntensity = s.screenCoverIntensity,
+                        screenCoverShowClock = s.screenCoverShowClock,
                         showGridLines = s.showGridLines,
                         audioEnabledForVideo = s.audioEnabledForVideo,
                         keepScreenOn = s.keepScreenOn,
@@ -466,6 +494,69 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun toggleFullScreenCamera() {
+        val next = !_uiState.value.fullScreenCamera
+        _uiState.update { it.copy(fullScreenCamera = next) }
+        schedulePersist()
+        showBanner(
+            if (next) "Tampilan kamera Full Layar aktif"
+            else "Tampilan kamera bingkai rasio aktif",
+            isSuccess = true
+        )
+    }
+
+    fun setScreenCoverTimeoutSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 300)
+        _uiState.update {
+            it.copy(
+                screenCoverTimeoutSeconds = clamped,
+                isScreenCoverVisible = if (clamped == 0) false else it.isScreenCoverVisible
+            )
+        }
+        schedulePersist()
+    }
+
+    fun setScreenCoverTheme(theme: com.example.model.ScreenCoverTheme) {
+        _uiState.update { it.copy(screenCoverTheme = theme) }
+        schedulePersist()
+    }
+
+    fun setScreenCoverSpeed(speed: com.example.model.ScreenCoverSpeed) {
+        _uiState.update { it.copy(screenCoverSpeed = speed) }
+        schedulePersist()
+    }
+
+    fun setScreenCoverIntensity(intensity: Float) {
+        _uiState.update { it.copy(screenCoverIntensity = intensity.coerceIn(0.35f, 1.0f)) }
+        schedulePersist()
+    }
+
+    fun toggleScreenCoverShowClock() {
+        _uiState.update { it.copy(screenCoverShowClock = !it.screenCoverShowClock) }
+        schedulePersist()
+    }
+
+    fun showScreenCover() {
+        val state = _uiState.value
+        if (state.isRecordingVideo || state.activeCountdownSeconds > 0) return
+        _uiState.update { it.copy(isScreenCoverVisible = true) }
+    }
+
+    fun previewScreenCoverNow() {
+        if (_uiState.value.isRecordingVideo) return
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.NONE,
+                isScreenCoverVisible = true
+            )
+        }
+    }
+
+    fun dismissScreenCover() {
+        if (!_uiState.value.isScreenCoverVisible) return
+        _uiState.update { it.copy(isScreenCoverVisible = false) }
+    }
+
     fun setAspectRatio(ratio: AspectRatioOption) {
         if (_uiState.value.isRecordingVideo) return
         _uiState.update { it.copy(aspectRatio = ratio) }
@@ -560,25 +651,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(pendingSaveCount = it.pendingSaveCount + 1) }
 
         viewModelScope.launch {
-            val saveResult = runCatching {
-                WatermarkRenderer.processAndSavePhoto(
-                    context = appContext,
-                    request = PhotoRenderRequest(
-                        jpegBytes = jpegBytes,
-                        rotationDegrees = rotationDegrees,
-                        isFrontCamera = snapshot.isFrontCamera,
-                        resolution = snapshot.photoResolution,
-                        aspectRatio = snapshot.aspectRatio,
-                        filterPreset = snapshot.filterPreset,
-                        filterAdjustments = snapshot.filterAdjustments,
-                        applySoftwareNightBoost = snapshot.nightModeEnabled && !snapshot.hardwareNightSupported,
-                        watermark = snapshot.watermark,
-                        resolvedDateTimeText = resolvedTime,
-                        logoConfig = snapshot.logoConfig,
-                        photoFormat = snapshot.photoFormat
+            val saveResult = photoProcessingSemaphore.withPermit {
+                runCatching {
+                    WatermarkRenderer.processAndSavePhoto(
+                        context = appContext,
+                        request = PhotoRenderRequest(
+                            jpegBytes = jpegBytes,
+                            rotationDegrees = rotationDegrees,
+                            isFrontCamera = snapshot.isFrontCamera,
+                            resolution = snapshot.photoResolution,
+                            aspectRatio = snapshot.aspectRatio,
+                            filterPreset = snapshot.filterPreset,
+                            filterAdjustments = snapshot.filterAdjustments,
+                            applySoftwareNightBoost = snapshot.nightModeEnabled && !snapshot.hardwareNightSupported,
+                            watermark = snapshot.watermark,
+                            resolvedDateTimeText = resolvedTime,
+                            logoConfig = snapshot.logoConfig,
+                            photoFormat = snapshot.photoFormat
+                        )
                     )
-                )
-            }.getOrNull()
+                }.getOrNull()
+            }
 
             val savedUri = saveResult?.uri
             _uiState.update {
@@ -864,6 +957,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importCustomLogoFromUri(sourceUri: Uri) {
+        val scheme = sourceUri.scheme?.lowercase(Locale.US)
+        if (scheme != "content" && scheme != "file") {
+            showBanner("Sumber gambar logo tidak valid", isSuccess = false)
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val savedPath = runCatching {
                 val inputStream = appContext.contentResolver.openInputStream(sourceUri) ?: return@runCatching null

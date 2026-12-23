@@ -33,18 +33,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -85,6 +90,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -100,6 +106,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -111,7 +119,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -129,10 +141,12 @@ import com.example.ui.components.CameraActionsBridge
 import com.example.ui.components.CameraPreviewContainer
 import com.example.ui.components.CameraSettingsSheet
 import com.example.ui.components.FilterEditorSheet
+import com.example.ui.components.FrostScreenCoverOverlay
 import com.example.ui.components.LiveWatermarkOverlay
 import com.example.ui.components.LogoWatermarkSheet
 import com.example.ui.components.SmoothTransitions
 import com.example.ui.components.StampEditorSheet
+import com.example.ui.components.formatScreenCoverTimeoutLabel
 import com.example.ui.components.tactileButtonFeel
 import com.example.ui.components.tactileSurfaceClickable
 import com.example.ui.theme.CarbonSurface
@@ -149,7 +163,13 @@ import com.example.ui.theme.TelemetryEmerald
 import com.example.ui.theme.TelemetryEmeraldContainer
 import com.example.viewmodel.CameraViewModel
 import com.example.viewmodel.UserManagementViewModel
+import kotlinx.coroutines.delay
 import java.util.Locale
+
+private val FloatingGlassSurface = Color(0x9E0D1016)
+private val FloatingGlassSurfaceStrong = Color(0xBA121620)
+private val FloatingGlassBorder = Color(0x38FFFFFF)
+private val FloatingGlassActiveSurface = Color(0xCC332204)
 
 @Composable
 fun CameraScreen(
@@ -158,13 +178,63 @@ fun CameraScreen(
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val cameraBridge = remember { CameraActionsBridge() }
 
-    // Keep screen awake while the app is in use (or actively recording video)
+    val isCameraVisible = uiState.activeSheet != ActiveSheet.GALLERY_PREVIEW &&
+        uiState.activeSheet != ActiveSheet.USER_MANAGEMENT
+    val isCameraSensorActive = isCameraVisible && !uiState.isScreenCoverVisible
+
+    // Track user touch activity so the configurable full-screen cover triggers cleanly after idle timeout
+    var lastInteractionToken by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(
+        uiState.screenCoverTimeoutSeconds,
+        uiState.isScreenCoverVisible,
+        uiState.activeSheet,
+        uiState.isRecordingVideo,
+        uiState.activeCountdownSeconds,
+        lastInteractionToken
+    ) {
+        val timeoutSec = uiState.screenCoverTimeoutSeconds
+        if (timeoutSec > 0 &&
+            !uiState.isScreenCoverVisible &&
+            uiState.activeSheet == ActiveSheet.NONE &&
+            !uiState.isRecordingVideo &&
+            uiState.activeCountdownSeconds == 0
+        ) {
+            delay(timeoutSec * 1000L)
+            viewModel.showScreenCover()
+        }
+    }
+
+    val needsClockTick = isCameraVisible && (!uiState.isScreenCoverVisible || uiState.screenCoverShowClock)
+
+    // Pause 1-second clock ticker when app is backgrounded or full-screen overlay doesn't show clock (battery saving)
+    DisposableEffect(lifecycleOwner, needsClockTick) {
+        val syncClock: () -> Unit = {
+            val isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            viewModel.setClockActive(isResumed && needsClockTick)
+        }
+        syncClock()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> viewModel.setClockActive(needsClockTick)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.setClockActive(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setClockActive(false)
+        }
+    }
+
+    // Keep screen awake only while viewfinder or animated cover is visible (or recording video)
     // Using View.keepScreenOn avoids extra synchronous WindowManager relayout/SurfaceSyncGroup transactions.
-    val shouldKeepAwake = uiState.keepScreenOn || uiState.isRecordingVideo
+    val shouldKeepAwake = isCameraVisible && (uiState.keepScreenOn || uiState.isRecordingVideo)
     DisposableEffect(shouldKeepAwake, hostView) {
         hostView.keepScreenOn = shouldKeepAwake
         onDispose {
@@ -252,11 +322,18 @@ fun CameraScreen(
         }
     }
 
-    BackHandler(enabled = uiState.activeSheet != ActiveSheet.NONE || uiState.activeCountdownSeconds > 0) {
-        if (uiState.activeCountdownSeconds > 0) {
-            viewModel.cancelCountdown()
-        } else {
-            viewModel.closeSheet()
+    BackHandler(
+        enabled = uiState.isScreenCoverVisible ||
+            uiState.activeSheet != ActiveSheet.NONE ||
+            uiState.activeCountdownSeconds > 0
+    ) {
+        when {
+            uiState.isScreenCoverVisible -> {
+                lastInteractionToken++
+                viewModel.dismissScreenCover()
+            }
+            uiState.activeCountdownSeconds > 0 -> viewModel.cancelCountdown()
+            else -> viewModel.closeSheet()
         }
     }
 
@@ -301,10 +378,11 @@ fun CameraScreen(
     // Preserve the single CameraPreviewContainer + PreviewView instance across Portrait/Landscape switches
     // so orientation changes never tear down or rebind CameraX during a SurfaceSyncGroup window sync.
     val sharedViewfinder = remember {
-        movableContentOf<CameraUiState, Boolean, Modifier> { state, landscape, stageModifier ->
+        movableContentOf<CameraUiState, Boolean, Boolean, Modifier> { state, landscape, cameraActive, stageModifier ->
             CameraViewfinderStage(
                 uiState = state,
                 isLandscape = landscape,
+                isCameraActive = cameraActive,
                 cameraBridge = cameraBridge,
                 onZoomChanged = viewModel::setZoomRatio,
                 onZoomBoundsDetected = viewModel::updateZoomBounds,
@@ -327,139 +405,196 @@ fun CameraScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any { it.pressed }) {
+                            lastInteractionToken++
+                        }
+                    }
+                }
+            }
     ) {
         val isLandscape = maxWidth > maxHeight
 
+        // Layer 0: Full-canvas Camera Viewfinder (edge-to-edge when Full Layar is ON, centered framed ratio when OFF)
+        sharedViewfinder(
+            uiState,
+            isLandscape,
+            isCameraSensorActive,
+            Modifier.fillMaxSize()
+        )
+
+        // Layer 1 & 2: Subtle translucent edge scrims + Floating Frosted-Glass Controls
         if (isLandscape) {
-            // Pro Landscape 3-Pane Camera Layout: Left Instrument Rail | Center Viewfinder | Right Capture Rail
-            Row(
+            // Subtle Left & Right horizontal scrims for legibility over bright scenes
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(120.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0x96000000), Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(128.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, Color(0x9E000000))
+                        )
+                    )
+            )
+
+            // Floating Left Instrument Rail
+            LandscapeLeftInstrumentRail(
+                uiState = uiState,
+                onCycleFlash = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.cycleFlashMode()
+                },
+                onToggleNight = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleNightMode()
+                },
+                onCycleTimer = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.cycleTimerDuration()
+                },
+                onToggleOrientation = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleOrientationMode()
+                },
+                onOpenSettings = { viewModel.openSheet(ActiveSheet.CAMERA_SETTINGS) },
+                onOpenStampEditor = { viewModel.openSheet(ActiveSheet.STAMP_EDITOR) },
+                onOpenFilterEditor = { viewModel.openSheet(ActiveSheet.FILTER_EDITOR) },
+                onOpenLogoEditor = { viewModel.openSheet(ActiveSheet.LOGO_EDITOR) },
+                onToggleVideoAudio = { viewModel.toggleVideoAudio() },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
                     .safeDrawingPadding()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LandscapeLeftInstrumentRail(
-                    uiState = uiState,
-                    onCycleFlash = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.cycleFlashMode()
-                    },
-                    onToggleNight = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.toggleNightMode()
-                    },
-                    onCycleTimer = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.cycleTimerDuration()
-                    },
-                    onToggleOrientation = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.toggleOrientationMode()
-                    },
-                    onOpenSettings = { viewModel.openSheet(ActiveSheet.CAMERA_SETTINGS) },
-                    onOpenStampEditor = { viewModel.openSheet(ActiveSheet.STAMP_EDITOR) },
-                    onOpenFilterEditor = { viewModel.openSheet(ActiveSheet.FILTER_EDITOR) },
-                    onOpenLogoEditor = { viewModel.openSheet(ActiveSheet.LOGO_EDITOR) },
-                    onToggleVideoAudio = { viewModel.toggleVideoAudio() },
-                    modifier = Modifier
-                        .width(88.dp)
-                        .fillMaxHeight()
-                )
+                    .padding(start = 6.dp, top = 4.dp, bottom = 4.dp)
+                    .width(88.dp)
+                    .fillMaxHeight()
+            )
 
-                sharedViewfinder(
-                    uiState,
-                    true,
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-
-                LandscapeRightCaptureRail(
-                    uiState = uiState,
-                    onSelectMode = { mode ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.setCaptureMode(mode)
-                    },
-                    onShutterPressed = onShutterAction,
-                    onFlipCamera = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.toggleCameraLens()
-                    },
-                    onOpenGallery = { viewModel.openSheet(ActiveSheet.GALLERY_PREVIEW) },
-                    modifier = Modifier
-                        .width(102.dp)
-                        .fillMaxHeight()
-                )
-            }
-        } else {
-            // Portrait Vertical Camera Layout
-            Column(
+            // Floating Bottom-Center Zoom Pill
+            ZoomControlBar(
+                currentZoom = uiState.zoomRatio,
+                minZoom = uiState.minZoomRatio,
+                maxZoom = uiState.maxZoomRatio,
+                onSelectZoom = viewModel::setZoomRatio,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp)
+            )
+
+            // Floating Right Capture Rail
+            LandscapeRightCaptureRail(
+                uiState = uiState,
+                onSelectMode = { mode ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.setCaptureMode(mode)
+                },
+                onShutterPressed = onShutterAction,
+                onFlipCamera = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleCameraLens()
+                },
+                onOpenGallery = { viewModel.openSheet(ActiveSheet.GALLERY_PREVIEW) },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .safeDrawingPadding()
+                    .padding(end = 6.dp, top = 4.dp, bottom = 4.dp)
+                    .width(102.dp)
+                    .fillMaxHeight()
+            )
+        } else {
+            // Subtle Top & Bottom vertical scrims so floating controls stay crisp over any lighting
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(126.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0x94000000), Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(296.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xBA000000))
+                        )
+                    )
+            )
+
+            // 1. Floating Top Precision Instrument Bar
+            TopInstrumentBar(
+                uiState = uiState,
+                onCycleFlash = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.cycleFlashMode()
+                },
+                onToggleNight = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleNightMode()
+                },
+                onCycleTimer = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.cycleTimerDuration()
+                },
+                onToggleOrientation = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleOrientationMode()
+                },
+                onOpenSettings = { viewModel.openSheet(ActiveSheet.CAMERA_SETTINGS) },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // 1. Top Precision Instrument Bar
-                TopInstrumentBar(
-                    uiState = uiState,
-                    onCycleFlash = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.cycleFlashMode()
-                    },
-                    onToggleNight = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.toggleNightMode()
-                    },
-                    onCycleTimer = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.cycleTimerDuration()
-                    },
-                    onToggleOrientation = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.toggleOrientationMode()
-                    },
-                    onOpenSettings = { viewModel.openSheet(ActiveSheet.CAMERA_SETTINGS) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 640.dp)
-                )
+                    .displayCutoutPadding()
+            )
 
-                // 2. Live Camera Viewfinder Stage
-                sharedViewfinder(
-                    uiState,
-                    false,
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
-                )
-
-                // 3. Bottom Precision Control Dock
-                BottomControlDock(
-                    uiState = uiState,
-                    onSelectMode = { mode ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.setCaptureMode(mode)
-                    },
-                    onOpenStampEditor = { viewModel.openSheet(ActiveSheet.STAMP_EDITOR) },
-                    onOpenFilterEditor = { viewModel.openSheet(ActiveSheet.FILTER_EDITOR) },
-                    onOpenLogoEditor = { viewModel.openSheet(ActiveSheet.LOGO_EDITOR) },
-                    onOpenSettings = { viewModel.openSheet(ActiveSheet.CAMERA_SETTINGS) },
-                    onToggleVideoAudio = { viewModel.toggleVideoAudio() },
-                    onShutterPressed = onShutterAction,
-                    onFlipCamera = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.toggleCameraLens()
-                    },
-                    onOpenGallery = { viewModel.openSheet(ActiveSheet.GALLERY_PREVIEW) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 640.dp)
-                )
-            }
+            // 2. Floating Bottom Precision Control Dock (including Zoom Pill above Quick Tool Chips)
+            BottomControlDock(
+                uiState = uiState,
+                onSelectZoom = viewModel::setZoomRatio,
+                onSelectMode = { mode ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.setCaptureMode(mode)
+                },
+                onOpenStampEditor = { viewModel.openSheet(ActiveSheet.STAMP_EDITOR) },
+                onOpenFilterEditor = { viewModel.openSheet(ActiveSheet.FILTER_EDITOR) },
+                onOpenLogoEditor = { viewModel.openSheet(ActiveSheet.LOGO_EDITOR) },
+                onOpenSettings = { viewModel.openSheet(ActiveSheet.CAMERA_SETTINGS) },
+                onToggleVideoAudio = { viewModel.toggleVideoAudio() },
+                onShutterPressed = onShutterAction,
+                onFlipCamera = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleCameraLens()
+                },
+                onOpenGallery = { viewModel.openSheet(ActiveSheet.GALLERY_PREVIEW) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+            )
         }
 
         // Full-Screen In-App Gallery Grid Screen
@@ -541,6 +676,21 @@ fun CameraScreen(
                 }
             }
         }
+
+        // Full-Screen Animated Screen Cover Overlay (6 Themes + Configurable Timeout, Speed & Intensity)
+        FrostScreenCoverOverlay(
+            visible = uiState.isScreenCoverVisible,
+            theme = uiState.screenCoverTheme,
+            speed = uiState.screenCoverSpeed,
+            intensity = uiState.screenCoverIntensity,
+            showClock = uiState.screenCoverShowClock,
+            liveDateTime = uiState.liveFormattedDateTime,
+            timeoutLabel = formatScreenCoverTimeoutLabel(uiState.screenCoverTimeoutSeconds),
+            onDismiss = {
+                lastInteractionToken++
+                viewModel.dismissScreenCover()
+            }
+        )
     }
 
     // Active Studio Sheets & Gallery Dialog
@@ -619,6 +769,12 @@ fun CameraScreen(
                 videoQuality = uiState.videoQuality,
                 videoCodec = uiState.videoCodec,
                 aspectRatio = uiState.aspectRatio,
+                fullScreenCamera = uiState.fullScreenCamera,
+                screenCoverTimeoutSeconds = uiState.screenCoverTimeoutSeconds,
+                screenCoverTheme = uiState.screenCoverTheme,
+                screenCoverSpeed = uiState.screenCoverSpeed,
+                screenCoverIntensity = uiState.screenCoverIntensity,
+                screenCoverShowClock = uiState.screenCoverShowClock,
                 showGridLines = uiState.showGridLines,
                 keepScreenOn = uiState.keepScreenOn,
                 audioEnabledForVideo = uiState.audioEnabledForVideo,
@@ -629,6 +785,16 @@ fun CameraScreen(
                 onSelectVideoQuality = viewModel::setVideoQuality,
                 onSelectVideoCodec = viewModel::setVideoCodec,
                 onSelectAspectRatio = viewModel::setAspectRatio,
+                onToggleFullScreenCamera = viewModel::toggleFullScreenCamera,
+                onSelectScreenCoverTimeout = { sec ->
+                    lastInteractionToken++
+                    viewModel.setScreenCoverTimeoutSeconds(sec)
+                },
+                onSelectScreenCoverTheme = viewModel::setScreenCoverTheme,
+                onSelectScreenCoverSpeed = viewModel::setScreenCoverSpeed,
+                onChangeScreenCoverIntensity = viewModel::setScreenCoverIntensity,
+                onToggleScreenCoverShowClock = viewModel::toggleScreenCoverShowClock,
+                onPreviewScreenCover = viewModel::previewScreenCoverNow,
                 onToggleGrid = viewModel::toggleGridLines,
                 onToggleKeepScreenOn = viewModel::toggleKeepScreenOn,
                 onToggleVideoAudio = viewModel::toggleVideoAudio,
@@ -706,18 +872,18 @@ private fun TopInstrumentBar(
             modifier = Modifier.testTag("orientation_mode_toggle_button")
         )
 
-        // Compact Resolution & Ratio telemetry pill
+        // Floating Resolution & Format telemetry pill
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .height(48.dp)
                 .tactileSurfaceClickable(
-                    shape = RoundedCornerShape(14.dp),
-                    backgroundColor = GunmetalElevated,
-                    borderColor = SlateOutline,
+                    shape = RoundedCornerShape(16.dp),
+                    backgroundColor = FloatingGlassSurfaceStrong,
+                    borderColor = FloatingGlassBorder,
                     pressScale = 0.88f,
                     pressTranslateY = 3.5.dp,
-                    restElevation = 4.dp,
+                    restElevation = 6.dp,
                     onClick = onOpenSettings
                 )
                 .padding(horizontal = 10.dp)
@@ -760,7 +926,7 @@ private fun InstrumentIconButton(
         label = "instrument_icon_tint"
     )
     val labelTint by animateColorAsState(
-        targetValue = if (isActive) ShutterAmber else OpticalMuted,
+        targetValue = if (isActive) ShutterAmber else OpticalIce.copy(alpha = 0.84f),
         animationSpec = tween(160, easing = FastOutSlowInEasing),
         label = "instrument_label_tint"
     )
@@ -771,12 +937,12 @@ private fun InstrumentIconButton(
         modifier = modifier
             .size(width = 50.dp, height = 48.dp)
             .tactileSurfaceClickable(
-                shape = RoundedCornerShape(14.dp),
-                backgroundColor = if (isActive) ShutterAmberContainer else GunmetalElevated.copy(alpha = 0.55f),
-                borderColor = if (isActive) ShutterAmber.copy(alpha = 0.7f) else SlateOutline.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(16.dp),
+                backgroundColor = if (isActive) FloatingGlassActiveSurface else FloatingGlassSurface,
+                borderColor = if (isActive) ShutterAmber.copy(alpha = 0.85f) else FloatingGlassBorder,
                 pressScale = 0.83f,
                 pressTranslateY = 3.5.dp,
-                restElevation = 3.dp,
+                restElevation = 6.dp,
                 onClick = onClick
             )
     ) {
@@ -789,7 +955,7 @@ private fun InstrumentIconButton(
         Text(
             text = label,
             fontSize = 9.sp,
-            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
             color = labelTint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -815,10 +981,18 @@ private fun ZoomControlBar(
     }
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
+            .shadow(
+                elevation = 6.dp,
+                shape = CircleShape,
+                ambientColor = Color.Black.copy(alpha = 0.65f),
+                spotColor = Color.Black.copy(alpha = 0.8f),
+                clip = false
+            )
             .clip(CircleShape)
-            .background(Color(0xAA0B0C0E))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+            .background(FloatingGlassSurfaceStrong)
+            .border(1.dp, FloatingGlassBorder, CircleShape)
             .padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
         stops.forEach { stop ->
@@ -832,6 +1006,7 @@ private fun ZoomControlBar(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(34.dp)
                     .tactileSurfaceClickable(
                         shape = CircleShape,
@@ -839,9 +1014,10 @@ private fun ZoomControlBar(
                         borderColor = if (isNear) ShutterAmber else Color.Transparent,
                         pressScale = 0.80f,
                         pressTranslateY = 2.5.dp,
-                        restElevation = if (isNear) 3.dp else 0.dp,
+                        restElevation = if (isNear) 4.dp else 0.dp,
                         onClick = { onSelectZoom(stop) }
                     )
+                    .testTag("zoom_stop_${label.replace('.', '_')}")
             ) {
                 Text(
                     text = label,
@@ -858,6 +1034,7 @@ private fun ZoomControlBar(
 @Composable
 private fun BottomControlDock(
     uiState: CameraUiState,
+    onSelectZoom: (Float) -> Unit,
     onSelectMode: (CaptureMode) -> Unit,
     onOpenStampEditor: () -> Unit,
     onOpenFilterEditor: () -> Unit,
@@ -878,10 +1055,18 @@ private fun BottomControlDock(
 
     Column(
         modifier = modifier
-            .padding(top = 10.dp, bottom = 14.dp, start = 14.dp, end = 14.dp),
+            .padding(top = 6.dp, bottom = 14.dp, start = 14.dp, end = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Floating Quick Zoom Pill (positioned cleanly above tool chips so it never overlaps the watermark stamp)
+        ZoomControlBar(
+            currentZoom = uiState.zoomRatio,
+            minZoom = uiState.minZoomRatio,
+            maxZoom = uiState.maxZoomRatio,
+            onSelectZoom = onSelectZoom
+        )
+
         // Quick Studio Tool Strip (Stamp, Color Filter, Custom Logo / Video Audio)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -952,19 +1137,26 @@ private fun BottomControlDock(
             }
         }
 
-        // Photo / Video Mode Switcher
+        // Floating Photo / Video Mode Switcher
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
+                .shadow(
+                    elevation = 6.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.65f),
+                    spotColor = Color.Black.copy(alpha = 0.8f),
+                    clip = false
+                )
                 .clip(CircleShape)
-                .background(GunmetalElevated)
-                .border(1.dp, SlateOutline.copy(alpha = 0.6f), CircleShape)
+                .background(FloatingGlassSurfaceStrong)
+                .border(1.dp, FloatingGlassBorder, CircleShape)
                 .padding(4.dp)
         ) {
             CaptureMode.entries.forEach { mode ->
                 val selected = uiState.captureMode == mode
                 val textColor by animateColorAsState(
-                    targetValue = if (selected) ObsidianBlack else OpticalMuted,
+                    targetValue = if (selected) ObsidianBlack else OpticalIce.copy(alpha = 0.85f),
                     animationSpec = tween(160),
                     label = "mode_label_color"
                 )
@@ -994,7 +1186,7 @@ private fun BottomControlDock(
             }
         }
 
-        // Primary Capture Row: Gallery Thumbnail | Tactile Shutter | Flip Camera
+        // Primary Floating Capture Row: Gallery Thumbnail | Tactile Shutter | Flip Camera
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1002,19 +1194,19 @@ private fun BottomControlDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Gallery Preview Thumbnail
+            // Floating Gallery Preview Thumbnail
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(54.dp)
                     .tactileSurfaceClickable(
                         shape = CircleShape,
-                        backgroundColor = GunmetalElevated,
-                        borderColor = if (uiState.latestCapturedUri != null) ShutterAmber else SlateOutline,
+                        backgroundColor = FloatingGlassSurfaceStrong,
+                        borderColor = if (uiState.latestCapturedUri != null) ShutterAmber else FloatingGlassBorder,
                         borderWidth = 1.5.dp,
                         pressScale = 0.82f,
                         pressTranslateY = 4.dp,
-                        restElevation = 5.dp,
+                        restElevation = 7.dp,
                         onClick = onOpenGallery
                     )
                     .testTag("open_gallery_button")
@@ -1030,7 +1222,7 @@ private fun BottomControlDock(
                     Icon(
                         imageVector = Icons.Rounded.PhotoLibrary,
                         contentDescription = "Buka galeri",
-                        tint = OpticalMuted,
+                        tint = OpticalIce,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1043,7 +1235,7 @@ private fun BottomControlDock(
                 }
             }
 
-            // Center Tactile Mechanical Shutter Button
+            // Center Floating Tactile Mechanical Shutter Button
             ShutterButton(
                 isVideoMode = uiState.captureMode == CaptureMode.VIDEO,
                 isRecording = uiState.isRecordingVideo,
@@ -1052,20 +1244,20 @@ private fun BottomControlDock(
                 modifier = Modifier.testTag("shutter_button")
             )
 
-            // Flip Camera Lens Button
+            // Floating Flip Camera Lens Button
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(54.dp)
                     .tactileSurfaceClickable(
                         shape = CircleShape,
-                        backgroundColor = GunmetalElevated,
-                        borderColor = SlateOutline,
+                        backgroundColor = FloatingGlassSurfaceStrong,
+                        borderColor = FloatingGlassBorder,
                         borderWidth = 1.2.dp,
                         enabled = !uiState.isRecordingVideo,
                         pressScale = 0.82f,
                         pressTranslateY = 4.dp,
-                        restElevation = 5.dp,
+                        restElevation = 7.dp,
                         onClick = {
                             flipDegrees += 180f
                             onFlipCamera()
@@ -1096,7 +1288,7 @@ private fun QuickToolChip(
     modifier: Modifier = Modifier
 ) {
     val accentColor by animateColorAsState(
-        targetValue = if (isActive) ShutterAmber else OpticalMuted,
+        targetValue = if (isActive) ShutterAmber else OpticalIce.copy(alpha = 0.84f),
         animationSpec = tween(160),
         label = "quick_chip_accent"
     )
@@ -1105,13 +1297,13 @@ private fun QuickToolChip(
         modifier = modifier
             .height(48.dp)
             .tactileSurfaceClickable(
-                shape = RoundedCornerShape(14.dp),
-                backgroundColor = if (isActive) ShutterAmberContainer.copy(alpha = 0.78f) else GunmetalElevated,
-                borderColor = if (isActive) ShutterAmber.copy(alpha = 0.8f) else SlateOutline,
+                shape = RoundedCornerShape(16.dp),
+                backgroundColor = if (isActive) FloatingGlassActiveSurface else FloatingGlassSurface,
+                borderColor = if (isActive) ShutterAmber.copy(alpha = 0.85f) else FloatingGlassBorder,
                 borderWidth = 1.dp,
                 pressScale = 0.88f,
                 pressTranslateY = 4.dp,
-                restElevation = 4.dp,
+                restElevation = 6.dp,
                 onClick = onClick
             )
             .padding(horizontal = 10.dp)
@@ -1146,6 +1338,7 @@ private fun QuickToolChip(
 private fun CameraViewfinderStage(
     uiState: CameraUiState,
     isLandscape: Boolean,
+    isCameraActive: Boolean,
     cameraBridge: CameraActionsBridge,
     onZoomChanged: (Float) -> Unit,
     onZoomBoundsDetected: (Float, Float) -> Unit,
@@ -1161,35 +1354,74 @@ private fun CameraViewfinderStage(
     onCancelCountdown: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isEdgeToEdge = uiState.fullScreenCamera || uiState.aspectRatio == AspectRatioOption.RATIO_FULL
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    val stageContainerModifier = if (isEdgeToEdge) {
+        modifier
+    } else if (isLandscape) {
+        modifier
+            .safeDrawingPadding()
+            .padding(start = 98.dp, end = 112.dp, top = 8.dp, bottom = 58.dp)
+    } else {
+        modifier
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(top = 68.dp, bottom = 256.dp, start = 8.dp, end = 8.dp)
+    }
+
     BoxWithConstraints(
         contentAlignment = Alignment.Center,
-        modifier = modifier
+        modifier = stageContainerModifier
     ) {
-        val aspectFloat = when (uiState.aspectRatio) {
-            AspectRatioOption.RATIO_4_3 -> if (isLandscape) 4f / 3f else 3f / 4f
-            AspectRatioOption.RATIO_16_9 -> if (isLandscape) 16f / 9f else 9f / 16f
-            AspectRatioOption.RATIO_1_1 -> 1f
-        }
-        val containerAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else aspectFloat
-        val frameModifier = if (containerAspect > aspectFloat) {
-            Modifier
-                .fillMaxHeight()
-                .aspectRatio(aspectFloat)
+        val frameModifier = if (isEdgeToEdge) {
+            Modifier.fillMaxSize()
         } else {
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(aspectFloat)
+            val aspectFloat = when (uiState.aspectRatio) {
+                AspectRatioOption.RATIO_FULL -> if (maxHeight > 0.dp) maxWidth / maxHeight else 1f
+                AspectRatioOption.RATIO_4_3 -> if (isLandscape) 4f / 3f else 3f / 4f
+                AspectRatioOption.RATIO_16_9 -> if (isLandscape) 16f / 9f else 9f / 16f
+                AspectRatioOption.RATIO_1_1 -> 1f
+            }
+            val containerAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else aspectFloat
+            val sizedModifier = if (containerAspect > aspectFloat) {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(aspectFloat)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspectFloat)
+            }
+            val cornerShape = RoundedCornerShape(if (isLandscape) 16.dp else 20.dp)
+            sizedModifier
+                .clip(cornerShape)
+                .border(1.dp, SlateOutline.copy(alpha = 0.7f), cornerShape)
+        }
+
+        val overlaySafePadding = if (isEdgeToEdge) {
+            if (isLandscape) {
+                PaddingValues(
+                    start = 104.dp,
+                    end = 116.dp,
+                    top = 8.dp,
+                    bottom = navBottom + 58.dp
+                )
+            } else {
+                PaddingValues(
+                    top = statusTop + 72.dp,
+                    bottom = navBottom + 258.dp,
+                    start = 4.dp,
+                    end = 4.dp
+                )
+            }
+        } else {
+            PaddingValues(0.dp)
         }
 
         Box(
-            modifier = frameModifier
-                .clip(RoundedCornerShape(if (isLandscape) 16.dp else 20.dp))
-                .background(CarbonSurface)
-                .border(
-                    1.dp,
-                    SlateOutline.copy(alpha = 0.7f),
-                    RoundedCornerShape(if (isLandscape) 16.dp else 20.dp)
-                )
+            modifier = frameModifier.background(CarbonSurface)
         ) {
             CameraPreviewContainer(
                 uiState = uiState,
@@ -1200,7 +1432,8 @@ private fun CameraViewfinderStage(
                 onPhotoCapturedBytes = onPhotoCapturedBytes,
                 onCaptureError = onCaptureError,
                 onVideoStarted = onVideoStarted,
-                onVideoFinished = onVideoFinished
+                onVideoFinished = onVideoFinished,
+                isCameraActive = isCameraActive
             )
 
             // Optional 3x3 Rule of Thirds Grid
@@ -1217,15 +1450,18 @@ private fun CameraViewfinderStage(
                 onTapLogo = onTapLogo,
                 onDragStamp = onDragStamp,
                 onDragLogo = onDragLogo,
+                contentPadding = overlaySafePadding,
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Active Night Mode & Video Recording HUD Badges (Top-Center inside viewfinder)
+            // Active Night Mode & Video Recording HUD Badges (Top-Center inside clear viewfinder zone)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 10.dp)
+                    .padding(
+                        top = if (isEdgeToEdge && !isLandscape) statusTop + 66.dp else 10.dp
+                    )
             ) {
                 if (uiState.isRecordingVideo) {
                     Row(
@@ -1277,22 +1513,6 @@ private fun CameraViewfinderStage(
                     }
                 }
             }
-
-            // Quick Zoom Pills
-            val frameZoomOffset = if (isLandscape) 48.dp else 64.dp
-            ZoomControlBar(
-                currentZoom = uiState.zoomRatio,
-                minZoom = uiState.minZoomRatio,
-                maxZoom = uiState.maxZoomRatio,
-                onSelectZoom = onZoomChanged,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(
-                        bottom = if (uiState.captureMode == CaptureMode.PHOTO &&
-                            uiState.watermark.template.usesFrameBorder
-                        ) frameZoomOffset else 10.dp
-                    )
-            )
 
             // Crisp Shutter Flash Feedback (110ms)
             androidx.compose.animation.AnimatedVisibility(
@@ -1390,7 +1610,7 @@ private fun LandscapeLeftInstrumentRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Settings & Resolution telemetry pill
+        // Floating Settings & Resolution telemetry pill
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -1398,12 +1618,12 @@ private fun LandscapeLeftInstrumentRail(
                 .fillMaxWidth()
                 .height(48.dp)
                 .tactileSurfaceClickable(
-                    shape = RoundedCornerShape(14.dp),
-                    backgroundColor = GunmetalElevated,
-                    borderColor = SlateOutline,
+                    shape = RoundedCornerShape(16.dp),
+                    backgroundColor = FloatingGlassSurfaceStrong,
+                    borderColor = FloatingGlassBorder,
                     pressScale = 0.86f,
                     pressTranslateY = 3.5.dp,
-                    restElevation = 4.dp,
+                    restElevation = 6.dp,
                     onClick = onOpenSettings
                 )
                 .padding(horizontal = 4.dp)
@@ -1546,7 +1766,7 @@ private fun LandscapeRailButton(
         label = "rail_icon_tint"
     )
     val labelTint by animateColorAsState(
-        targetValue = if (isActive) ShutterAmber else OpticalMuted,
+        targetValue = if (isActive) ShutterAmber else OpticalIce.copy(alpha = 0.84f),
         animationSpec = tween(160),
         label = "rail_label_tint"
     )
@@ -1557,12 +1777,12 @@ private fun LandscapeRailButton(
             .fillMaxWidth()
             .height(48.dp)
             .tactileSurfaceClickable(
-                shape = RoundedCornerShape(12.dp),
-                backgroundColor = if (isActive) ShutterAmberContainer.copy(alpha = 0.85f) else GunmetalElevated.copy(alpha = 0.78f),
-                borderColor = if (isActive) ShutterAmber.copy(alpha = 0.8f) else SlateOutline.copy(alpha = 0.75f),
+                shape = RoundedCornerShape(14.dp),
+                backgroundColor = if (isActive) FloatingGlassActiveSurface else FloatingGlassSurface,
+                borderColor = if (isActive) ShutterAmber.copy(alpha = 0.85f) else FloatingGlassBorder,
                 pressScale = 0.84f,
                 pressTranslateY = 3.5.dp,
-                restElevation = 4.dp,
+                restElevation = 6.dp,
                 onClick = onClick
             )
             .padding(horizontal = 4.dp)
@@ -1605,20 +1825,27 @@ private fun LandscapeRightCaptureRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Compact Photo / Video Mode Switcher
+        // Floating Compact Photo / Video Mode Switcher
         Column(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .shadow(
+                    elevation = 6.dp,
+                    shape = RoundedCornerShape(16.dp),
+                    ambientColor = Color.Black.copy(alpha = 0.65f),
+                    spotColor = Color.Black.copy(alpha = 0.8f),
+                    clip = false
+                )
                 .clip(RoundedCornerShape(16.dp))
-                .background(GunmetalElevated)
-                .border(1.dp, SlateOutline, RoundedCornerShape(16.dp))
+                .background(FloatingGlassSurfaceStrong)
+                .border(1.dp, FloatingGlassBorder, RoundedCornerShape(16.dp))
                 .padding(4.dp)
         ) {
             CaptureMode.entries.forEach { mode ->
                 val selected = uiState.captureMode == mode
                 val textColor by animateColorAsState(
-                    targetValue = if (selected) ObsidianBlack else OpticalMuted,
+                    targetValue = if (selected) ObsidianBlack else OpticalIce.copy(alpha = 0.85f),
                     animationSpec = tween(160),
                     label = "landscape_mode_text"
                 )
@@ -1649,19 +1876,19 @@ private fun LandscapeRightCaptureRail(
             }
         }
 
-        // Flip Camera Lens Button
+        // Floating Flip Camera Lens Button
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(50.dp)
                 .tactileSurfaceClickable(
                     shape = CircleShape,
-                    backgroundColor = GunmetalElevated,
-                    borderColor = SlateOutline,
+                    backgroundColor = FloatingGlassSurfaceStrong,
+                    borderColor = FloatingGlassBorder,
                     enabled = !uiState.isRecordingVideo,
                     pressScale = 0.82f,
                     pressTranslateY = 4.dp,
-                    restElevation = 5.dp,
+                    restElevation = 7.dp,
                     onClick = {
                         flipDegrees += 180f
                         onFlipCamera()
@@ -1679,7 +1906,7 @@ private fun LandscapeRightCaptureRail(
             )
         }
 
-        // Center Tactile Mechanical Shutter Button
+        // Center Floating Tactile Mechanical Shutter Button
         ShutterButton(
             isVideoMode = uiState.captureMode == CaptureMode.VIDEO,
             isRecording = uiState.isRecordingVideo,
@@ -1689,19 +1916,19 @@ private fun LandscapeRightCaptureRail(
             modifier = Modifier.testTag("shutter_button")
         )
 
-        // Gallery Preview Thumbnail
+        // Floating Gallery Preview Thumbnail
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(50.dp)
                 .tactileSurfaceClickable(
                     shape = CircleShape,
-                    backgroundColor = GunmetalElevated,
-                    borderColor = if (uiState.latestCapturedUri != null) ShutterAmber else SlateOutline,
+                    backgroundColor = FloatingGlassSurfaceStrong,
+                    borderColor = if (uiState.latestCapturedUri != null) ShutterAmber else FloatingGlassBorder,
                     borderWidth = 1.5.dp,
                     pressScale = 0.82f,
                     pressTranslateY = 4.dp,
-                    restElevation = 5.dp,
+                    restElevation = 7.dp,
                     onClick = onOpenGallery
                 )
                 .testTag("open_gallery_button")
@@ -1717,7 +1944,7 @@ private fun LandscapeRightCaptureRail(
                 Icon(
                     imageVector = Icons.Rounded.PhotoLibrary,
                     contentDescription = "Buka galeri",
-                    tint = OpticalMuted,
+                    tint = OpticalIce,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1824,7 +2051,7 @@ private fun ShutterButton(
                 clip = false
             )
             .clip(CircleShape)
-            .background(Color(0xFF151820))
+            .background(FloatingGlassSurfaceStrong)
             .border(
                 width = if (isPressed) 4.dp else 3.5.dp,
                 color = ringColor,

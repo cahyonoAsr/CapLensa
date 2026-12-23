@@ -153,6 +153,9 @@ object WatermarkRenderer {
     }
 
     private fun cropToAspectRatio(source: Bitmap, aspectRatio: AspectRatioOption): Bitmap {
+        if (aspectRatio == AspectRatioOption.RATIO_FULL || aspectRatio.ratioWidth <= 0 || aspectRatio.ratioHeight <= 0) {
+            return source
+        }
         val w = source.width
         val h = source.height
         val isPortrait = h >= w

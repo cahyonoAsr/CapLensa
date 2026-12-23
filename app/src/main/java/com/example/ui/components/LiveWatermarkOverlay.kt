@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,10 +80,15 @@ fun LiveWatermarkOverlay(
     onTapLogo: () -> Unit,
     onDragStamp: (Float, Float) -> Unit,
     onDragLogo: (Float, Float) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(contentPadding)
+    ) {
         val boxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val boxHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val isCompactHeight = maxHeight < 360.dp

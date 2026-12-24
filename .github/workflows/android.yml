@@ -1,4 +1,4 @@
-name: Build CapLensa Android APK (R8)
+name: Build CapLensa Android (Advanced R8)
 
 on:
   push:
@@ -8,19 +8,21 @@ on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: "Tipe build APK"
+        description: "Tipe build Android"
         required: true
-        default: "release-r8"
+        default: "release-r8-advanced"
         type: choice
         options:
-          - release-r8
+          - release-r8-advanced
+          - release-r8-universal
+          - release-bundle-aab
           - debug
-          - both
+          - all
 
 jobs:
   build-release-r8:
-    name: Build Release APK (R8 Minify & Shrink)
-    if: github.event_name != 'workflow_dispatch' || inputs.build_type == 'release-r8' || inputs.build_type == 'both'
+    name: Build Release (Advanced R8 Split APKs & AAB)
+    if: github.event_name != 'workflow_dispatch' || inputs.build_type != 'debug'
     runs-on: ubuntu-latest
 
     steps:
@@ -112,7 +114,23 @@ jobs:
           fi
           chmod +x gradlew
 
-      - name: Build R8 Release APK
+      - name: Build Advanced R8 Split APKs (arm64-v8a, armeabi-v7a, universal)
+        if: github.event_name != 'workflow_dispatch' || inputs.build_type == 'release-r8-advanced' || inputs.build_type == 'all'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease \
+            -PsplitAbis=true \
+            --no-daemon \
+            --no-configuration-cache \
+            --no-build-cache \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --console=plain 2>&1 | tee gradle-r8-apk-build.log
+
+      - name: Build Advanced R8 Universal APK only
+        if: github.event_name == 'workflow_dispatch' && inputs.build_type == 'release-r8-universal'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
@@ -123,19 +141,46 @@ jobs:
             --no-build-cache \
             --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
-            --console=plain 2>&1 | tee gradle-r8-build.log
+            --console=plain 2>&1 | tee gradle-r8-apk-build.log
+
+      - name: Build Advanced R8 Android App Bundle (.aab)
+        if: github.event_name != 'workflow_dispatch' || inputs.build_type == 'release-r8-advanced' || inputs.build_type == 'release-bundle-aab' || inputs.build_type == 'all'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        run: |
+          set -o pipefail
+          ./gradlew :app:bundleRelease \
+            --no-daemon \
+            --no-configuration-cache \
+            --no-build-cache \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --console=plain 2>&1 | tee gradle-r8-aab-build.log
 
       - name: Cleanup keystores
         if: always()
         run: rm -f my-upload-key.jks debug.keystore
 
-      - name: Verify R8 Release APK signature
+      - name: Verify R8 Release outputs & signatures
         run: |
-          APK_FILE=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          ls -lh "$APK_FILE"
           APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK_FILE"
+          if ls app/build/outputs/apk/release/*.apk >/dev/null 2>&1; then
+            echo "=== Release APKs ==="
+            ls -lh app/build/outputs/apk/release/*.apk
+            for APK_FILE in app/build/outputs/apk/release/*.apk; do
+              if [ -n "$APKSIGNER" ]; then
+                echo "Verifying $APK_FILE..."
+                "$APKSIGNER" verify --verbose "$APK_FILE"
+              fi
+            done
+          fi
+          if ls app/build/outputs/bundle/release/*.aab >/dev/null 2>&1; then
+            echo "=== Release App Bundle (.aab) ==="
+            ls -lh app/build/outputs/bundle/release/*.aab
+          fi
+          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
+            echo "=== R8 Mapping ==="
+            ls -lh app/build/outputs/mapping/release/mapping.txt
           fi
 
       - name: Upload failure diagnostics
@@ -144,22 +189,24 @@ jobs:
         with:
           name: build-r8-failure-logs
           path: |
-            gradle-r8-build.log
+            gradle-r8-apk-build.log
+            gradle-r8-aab-build.log
             build/reports/problems/problems-report.html
           if-no-files-found: ignore
 
-      - name: Upload R8 Release APK Artifact
+      - name: Upload Advanced R8 Release Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CapLensa-v1.5-R8-Release-APK
+          name: CapLensa-v1.5-R8-Advanced-Release
           path: |
             app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
             app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
 
   build-debug:
     name: Build Debug APK
-    if: github.event_name == 'workflow_dispatch' && (inputs.build_type == 'debug' || inputs.build_type == 'both')
+    if: github.event_name == 'workflow_dispatch' && (inputs.build_type == 'debug' || inputs.build_type == 'all')
     runs-on: ubuntu-latest
 
     steps:
